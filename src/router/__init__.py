@@ -1,0 +1,1 @@
+from .message import main as message_router
