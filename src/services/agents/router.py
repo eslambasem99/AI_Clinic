@@ -200,7 +200,7 @@ OR
 
         route = json_response.get("route")
         message = json_response.get("message")
-
+        print(f"Router response: route={route}, message={message}, interaction_id={interaction.id}")
         if route not in self.VALID_ROUTES:
             raise ValueError(f"Router returned unsupported route: {route!r}")
 

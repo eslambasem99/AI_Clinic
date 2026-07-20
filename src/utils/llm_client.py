@@ -4,7 +4,7 @@ from google import genai
 
 
 class LLMClient:
-    def __init__(self, model="gemini-3.5-flash"):
+    def __init__(self, model="gemini-3.1-flash-lite"):
         api_key = os.environ["GEMINI_API_KEY"]  # set this in your environment, don't hardcode it
 
         self.client = genai.Client(api_key=api_key)

@@ -1,7 +1,8 @@
-from datetime import datetime
+from datetime import date, datetime, time
 from typing import List, Optional
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker, Session
 
 from src.schema.clinic_poc_models import (
@@ -18,12 +19,31 @@ from src.schema.clinic_poc_models import (
 )
 
 
+class SlotUnavailableError(ValueError):
+    """Raised when an appointment slot is outside clinic hours or already booked."""
+
+
 class ClinicDatabase:
     def __init__(self, database_url: str = "sqlite:///clinic_poc.db", echo: bool = False):
         self.engine = create_engine(database_url, echo=echo)
         Base.metadata.create_all(bind=self.engine)
+        self._ensure_active_slot_unique_index()
         self.SessionLocal = sessionmaker(bind=self.engine, autoflush=False, autocommit=False)
         self.session: Session = self.SessionLocal()
+
+    def _ensure_active_slot_unique_index(self) -> None:
+        """Add the slot constraint for databases created before this schema change."""
+        if self.engine.dialect.name != "sqlite":
+            return
+
+        with self.engine.begin() as connection:
+            connection.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_active_appointment_slot "
+                    "ON appointments (preferred_date_time) "
+                    "WHERE status IN ('pending', 'confirmed', 'rescheduled')"
+                )
+            )
 
     def close(self):
         self.session.close()
@@ -87,25 +107,137 @@ class ClinicDatabase:
 
     def create_appointment(
         self,
-        patient_id: int,
-        visit_type: VisitType,
-        scheduled_at: datetime,
-        source_channel: SourceChannel,
+        patient_name: str,
+        phone_number: str,
+        visit_type: str | VisitType,
+        preferred_date_time: str | datetime,
+        *,
+        source_channel: SourceChannel = SourceChannel.ai_clinic,
         notes: Optional[str] = None,
         status: AppointmentStatus = AppointmentStatus.pending,
     ) -> Appointment:
-        appointment = Appointment(
-            patient_id=patient_id,
-            visit_type=visit_type,
-            scheduled_at=scheduled_at,
-            source_channel=source_channel,
-            notes=notes,
-            status=status,
+        """Atomically reserve one available appointment slot.
+
+        The database unique index is the final concurrency guard: even if two
+        requests pass an availability check at the same time, only one booking
+        can commit.
+        """
+        scheduled_at = self._parse_datetime(preferred_date_time)
+        if not self._is_clinic_slot(scheduled_at):
+            raise SlotUnavailableError("The requested time is outside clinic hours.")
+
+        with self.SessionLocal() as booking_session:
+            try:
+                with booking_session.begin():
+                    patient = booking_session.scalar(
+                        select(Patient).where(Patient.phone == phone_number)
+                    )
+                    if patient is None:
+                        patient = Patient(name=patient_name, phone=phone_number)
+                        booking_session.add(patient)
+                        booking_session.flush()
+                    elif patient.name != patient_name:
+                        patient.name = patient_name
+
+                    appointment = Appointment(
+                        patient_id=patient.id,
+                        patient_name=patient_name,
+                        phone_number=phone_number,
+                        visit_type=self._enum_value(visit_type),
+                        preferred_date_time=scheduled_at,
+                        source_channel=source_channel,
+                        notes=notes,
+                        status=status,
+                    )
+                    booking_session.add(appointment)
+                    booking_session.flush()
+            except IntegrityError as error:
+                raise SlotUnavailableError(
+                    "The requested appointment time is no longer available."
+                ) from error
+
+            booking_session.refresh(appointment)
+            booking_session.expunge(appointment)
+            return appointment
+
+    def is_slot_available(self, preferred_date_time: str | datetime) -> bool:
+        """Return whether one exact business-hours slot is not actively booked."""
+        try:
+            scheduled_at = self._parse_datetime(preferred_date_time)
+        except ValueError:
+            return False
+
+        if not self._is_clinic_slot(scheduled_at):
+            return False
+
+        active_statuses = (
+            AppointmentStatus.pending,
+            AppointmentStatus.confirmed,
+            AppointmentStatus.rescheduled,
         )
-        self.session.add(appointment)
-        self.session.commit()
-        self.session.refresh(appointment)
-        return appointment
+        with self.SessionLocal() as availability_session:
+            appointment_id = availability_session.scalar(
+                select(Appointment.id)
+                .where(
+                    Appointment.preferred_date_time == scheduled_at,
+                    Appointment.status.in_(active_statuses),
+                )
+                .limit(1)
+            )
+        return appointment_id is None
+
+    def get_available_slots(self, day: str) -> List[str]:
+        """Return the free hourly slots for one date from persisted appointments."""
+        try:
+            requested_day = date.fromisoformat(day)
+        except (TypeError, ValueError):
+            return []
+
+        day_start = datetime.combine(requested_day, time(hour=9))
+        day_end = datetime.combine(requested_day, time(hour=17))
+        active_statuses = (
+            AppointmentStatus.pending,
+            AppointmentStatus.confirmed,
+            AppointmentStatus.rescheduled,
+        )
+        with self.SessionLocal() as availability_session:
+            booked_slots = set(
+                availability_session.scalars(
+                    select(Appointment.preferred_date_time).where(
+                        Appointment.preferred_date_time >= day_start,
+                        Appointment.preferred_date_time < day_end,
+                        Appointment.status.in_(active_statuses),
+                    )
+                ).all()
+            )
+
+        return [
+            f"{hour:02d}:00 - {hour + 1:02d}:00"
+            for hour in range(9, 17)
+            if datetime.combine(requested_day, time(hour=hour)) not in booked_slots
+        ]
+
+    @staticmethod
+    def _enum_value(value):
+        return value.value if hasattr(value, "value") else value
+
+    @staticmethod
+    def _parse_datetime(value: str | datetime) -> datetime:
+        if isinstance(value, datetime):
+            return value
+        if not isinstance(value, str):
+            raise ValueError("preferred_date_time must be an ISO-8601 date-time string.")
+
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as error:
+            raise ValueError(
+                "preferred_date_time must use ISO-8601 format, e.g. 2026-07-20T10:00."
+            ) from error
+
+    @staticmethod
+    def _is_clinic_slot(value: datetime) -> bool:
+        return value.minute == 0 and value.second == 0 and 9 <= value.hour < 17
 
     def get_appointment(self, appointment_id: int) -> Optional[Appointment]:
         return self.session.get(Appointment, appointment_id)
@@ -120,11 +252,11 @@ class ClinicDatabase:
             query = query.filter(Appointment.patient_id == patient_id)
         if status is not None:
             query = query.filter(Appointment.status == status)
-        return query.order_by(Appointment.scheduled_at).all()
+        return query.order_by(Appointment.preferred_date_time).all()
     def list_appointments_by_day(self) -> List[Appointment]:
         return (
             self.session.query(Appointment)
-            .order_by(Appointment.scheduled_at)
+            .order_by(Appointment.preferred_date_time)
             .all()
         )
     def update_appointment_status(
@@ -149,7 +281,7 @@ class ClinicDatabase:
         appointment = self.get_appointment(appointment_id)
         if not appointment:
             return None
-        appointment.scheduled_at = new_scheduled_at
+        appointment.preferred_date_time = self._parse_datetime(new_scheduled_at)
         appointment.status = AppointmentStatus.rescheduled
         appointment.updated_at = datetime.utcnow()
         self.session.commit()

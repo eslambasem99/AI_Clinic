@@ -60,8 +60,8 @@ class ReceptionistAgent:
             name=fc_step.name,
             call_id=fc_step.id,
             result=result,
-            tools=RECEPTIONIST_TOOLS,
+            tools=None,
             previous_interaction_id=interaction.id,
         )
-        print(final_interaction)
+        print(f"Final interaction: {final_interaction}")
         return final_interaction.output_text, final_interaction.id

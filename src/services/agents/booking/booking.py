@@ -1,4 +1,4 @@
-from .tools import check_available_slots, book_appointment
+from .tools import book_appointment, check_available_slots, is_slot_available
 from .prompts import BOOKING_SYSTEM_PROMPT
 
 
@@ -53,7 +53,7 @@ book_appointment_declaration = {
             },
             "phone_number": {
                 "type": "string",
-                "description": "The phone number of the patient.",
+                "description": "The patient's contact phone number.",
             },
             "visit_type": {
                 "type": "string",
@@ -61,24 +61,7 @@ book_appointment_declaration = {
             },
             "preferred_date_time": {
                 "type": "string",
-                "description": "The preferred date and time for the appointment.",
-            },
-            "first_visit_or_follow_up": {
-                "type": "string",
-                "description": "Indicates if this is a first visit or a follow-up.",
-            },
-            "category": {
-                "type": "string",
-                "description": (
-                    "The category of the visit (e.g., pregnancy follow-up, gynecology consultation, "
-                    "procedure follow-up, or other)."
-                ),
-            },
-            "important_note": {
-                "type": "string",
-                "description": (
-                    "Any important note for the reception team regarding the appointment."
-                ),
+                "description": "The preferred ISO-8601 date and time for the appointment.",
             },
         },
         "required": [
@@ -86,13 +69,16 @@ book_appointment_declaration = {
             "phone_number",
             "visit_type",
             "preferred_date_time",
-            "first_visit_or_follow_up",
-            "category",
         ],
     },
 }
 
-BOOKING_TOOLS = [check_available_slots_declaration, book_appointment_declaration]
+
+BOOKING_TOOLS = [
+    is_slot_available_declaration,
+    check_available_slots_declaration,
+    book_appointment_declaration,
+]
 
 
 class BookingAgent:
@@ -107,18 +93,22 @@ class BookingAgent:
             previous_interaction_id=previous_interaction_id,
         )
 
-        fc_step = self._extract_function_call(interaction)
-        if fc_step:
-            return self._handle_function_call(fc_step, interaction)
+        for _ in range(4):
+            fc_step = self._extract_function_call(interaction)
+            if not fc_step:
+                return interaction.output_text, interaction.id
+            interaction = self._handle_function_call(fc_step, interaction)
 
-        return interaction.output_text, interaction.id
+        raise RuntimeError("Booking agent exceeded the maximum tool-call rounds.")
 
     @staticmethod
     def _extract_function_call(interaction):
         return next((s for s in interaction.steps if s.type == "function_call"), None)
 
     def _handle_function_call(self, fc_step, interaction):
-        if fc_step.name == "check_available_slots":
+        if fc_step.name == "is_slot_available":
+            result = is_slot_available(**fc_step.arguments)
+        elif fc_step.name == "check_available_slots":
             result = check_available_slots(**fc_step.arguments)
         elif fc_step.name == "book_appointment":
             result = book_appointment(**fc_step.arguments)
@@ -133,4 +123,4 @@ class BookingAgent:
             tools=BOOKING_TOOLS,
             previous_interaction_id=interaction.id,
         )
-        return final_interaction.output_text, final_interaction.id
+        return final_interaction

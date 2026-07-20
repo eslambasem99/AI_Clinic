@@ -1,37 +1,38 @@
+"""SQLAlchemy models for the AI Clinic application."""
+
 import enum
 from datetime import datetime
 
 from sqlalchemy import (
-    create_engine,
+    Boolean,
     Column,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
     Integer,
     String,
     Text,
-    DateTime,
-    Boolean,
-    ForeignKey,
-    Enum,
-    UniqueConstraint,
+    text,
 )
-from sqlalchemy.orm import declarative_base, relationship, sessionmaker
+from sqlalchemy.orm import declarative_base, relationship
+
 
 Base = declarative_base()
 
 
-# ---------- Enums ----------
-
 class PatientCategory(str, enum.Enum):
     new = "new"
-    follow_up = "follow_up"
-    pregnancy = "pregnancy"
-    post_procedure = "post_procedure"
+    returning = "returning"
 
 
 class VisitType(str, enum.Enum):
     first_visit = "first_visit"
     follow_up = "follow_up"
-    pregnancy_follow_up = "pregnancy_follow_up"
+    pregnancy = "pregnancy"
     post_procedure = "post_procedure"
+    consultation = "consultation"
+    other = "other"
 
 
 class AppointmentStatus(str, enum.Enum):
@@ -44,25 +45,23 @@ class AppointmentStatus(str, enum.Enum):
 
 
 class SourceChannel(str, enum.Enum):
+    ai_clinic = "ai_clinic"
+    phone = "phone"
     whatsapp = "whatsapp"
-    messenger = "messenger"
-    website = "website"
+    walk_in = "walk_in"
 
 
 class ReminderType(str, enum.Enum):
-    confirmation = "confirmation"
-    reminder_24h = "24h"
-    reminder_4h = "4h"
+    sms = "sms"
+    whatsapp = "whatsapp"
+    phone = "phone"
 
 
 class PatientResponse(str, enum.Enum):
     confirmed = "confirmed"
     cancel = "cancel"
     reschedule = "reschedule"
-    no_response = "no_response"
 
-
-# ---------- Tables ----------
 
 class Patient(Base):
     __tablename__ = "patients"
@@ -73,7 +72,7 @@ class Patient(Base):
     category = Column(Enum(PatientCategory), nullable=False, default=PatientCategory.new)
     no_show_count = Column(Integer, nullable=False, default=0)
     risk_flag = Column(Boolean, nullable=False, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     appointments = relationship(
         "Appointment", back_populates="patient", cascade="all, delete-orphan"
@@ -82,32 +81,63 @@ class Patient(Base):
 
 class Appointment(Base):
     __tablename__ = "appointments"
+    __table_args__ = (
+        # Cancelled appointments release their time; active ones must remain unique.
+        Index(
+            "uq_active_appointment_slot",
+            "preferred_date_time",
+            unique=True,
+            sqlite_where=text(
+                "status IN ('pending', 'confirmed', 'rescheduled')"
+            ),
+        ),
+    )
 
     id = Column(Integer, primary_key=True)
     patient_id = Column(Integer, ForeignKey("patients.id"), nullable=False, index=True)
-    visit_type = Column(Enum(VisitType), nullable=False)
-    scheduled_at = Column(DateTime, nullable=False)
-    status = Column(Enum(AppointmentStatus), nullable=False, default=AppointmentStatus.pending)
-    source_channel = Column(Enum(SourceChannel), nullable=False)
+
+    # These values exactly mirror the book_appointment tool arguments.
+    patient_name = Column(String(150), nullable=False, index=True)
+    phone_number = Column(String(30), nullable=False, index=True)
+    visit_type = Column(String(100), nullable=False)
+    preferred_date_time = Column(DateTime, nullable=False, index=True)
+
+    status = Column(
+        Enum(AppointmentStatus), nullable=False, default=AppointmentStatus.pending
+    )
+    source_channel = Column(
+        Enum(SourceChannel), nullable=False, default=SourceChannel.ai_clinic
+    )
     notes = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(
+        DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
 
     patient = relationship("Patient", back_populates="appointments")
     reminders = relationship(
         "Reminder", back_populates="appointment", cascade="all, delete-orphan"
     )
 
+    # Preserves compatibility with the existing dashboard and scheduling methods.
+    @property
+    def scheduled_at(self):
+        return self.preferred_date_time
+
+    @scheduled_at.setter
+    def scheduled_at(self, value):
+        self.preferred_date_time = value
+
 
 class Reminder(Base):
     __tablename__ = "reminders"
 
     id = Column(Integer, primary_key=True)
-    appointment_id = Column(Integer, ForeignKey("appointments.id"), nullable=False, index=True)
+    appointment_id = Column(
+        Integer, ForeignKey("appointments.id"), nullable=False, index=True
+    )
     reminder_type = Column(Enum(ReminderType), nullable=False)
-    sent_at = Column(DateTime, default=datetime.utcnow)
+    sent_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     patient_response = Column(Enum(PatientResponse), nullable=True)
 
     appointment = relationship("Appointment", back_populates="reminders")
-
-
