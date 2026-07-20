@@ -18,6 +18,28 @@ check_available_slots_declaration = {
     },
 }
 
+is_slot_available_declaration = {
+    "type": "function",
+    "name": "is_slot_available",
+    "description": (
+        "Checks whether one exact appointment time is available. "
+        "Returns true or false only."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "datetime": {
+                "type": "string",
+                "description": (
+                    "The requested appointment date and time in ISO-8601 format, "
+                    "for example 2026-07-22 14:00."
+                ),
+            },
+        },
+        "required": ["datetime"],
+    },
+}
+
 book_appointment_declaration = {
     "type": "function",
     "name": "book_appointment",
