@@ -17,12 +17,11 @@ $env:PYTHONPATH = "src"
 .\.venv\Scripts\uvicorn.exe main:app --app-dir src --reload --port 8000
 ```
 
-In a second terminal, start the Streamlit chat UI:
+Then open the Nanovate clinic interface in your browser:
 
-```powershell
-.\.venv\Scripts\streamlit.exe run src\frontend\ui.py
-```
+- Patient chat: [http://127.0.0.1:8000/](http://127.0.0.1:8000/)
+- Staff dashboard: [http://127.0.0.1:8000/dashboard](http://127.0.0.1:8000/dashboard)
 
-The UI calls `http://127.0.0.1:8000/api/v1/send_message`. To use another API
-address, set the `AI_CLINIC_API_URL` environment variable before starting
-Streamlit.
+The Nanovate UI is served by the same FastAPI process, so chat session
+interaction IDs and appointment actions remain on the same origin. The older
+`src/frontend/ui.py` Streamlit screen is retained only as a legacy local UI.

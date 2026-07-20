@@ -45,6 +45,7 @@ try:
 except ZoneInfoNotFoundError:
     CLINIC_TIMEZONE = datetime.now().astimezone().tzinfo or timezone.utc
 EGYPTIAN_PHONE_PATTERN = re.compile(r"^(?:\+20|0020|0)1[0125]\d{8}$")
+ARABIC_DIGIT_TRANSLATION = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
 
 class ClinicDatabase:
@@ -262,10 +263,7 @@ class ClinicDatabase:
 
     def get_available_slots(self, day: str) -> List[str]:
         """Return the free hourly slots for one date from persisted appointments."""
-        try:
-            requested_day = date.fromisoformat(day)
-        except (TypeError, ValueError):
-            return []
+        requested_day = self._parse_day(day)
 
         day_start = datetime.combine(requested_day, time(hour=9))
         day_end = datetime.combine(requested_day, time(hour=17))
@@ -317,8 +315,7 @@ class ClinicDatabase:
         if not isinstance(value, str):
             raise InvalidBookingDetailsError("Please provide a valid Egyptian phone number.")
 
-        arabic_digits = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
-        normalized = value.translate(arabic_digits)
+        normalized = value.translate(ARABIC_DIGIT_TRANSLATION)
         normalized = re.sub(r"[\s()-]", "", normalized)
         if not EGYPTIAN_PHONE_PATTERN.fullmatch(normalized):
             raise InvalidBookingDetailsError(
@@ -329,6 +326,21 @@ class ClinicDatabase:
         if normalized.startswith("0020"):
             return f"+{normalized[2:]}"
         return normalized
+
+    @staticmethod
+    def _parse_day(value: str | date) -> date:
+        if isinstance(value, datetime):
+            return value.date()
+        if isinstance(value, date):
+            return value
+        if not isinstance(value, str):
+            raise InvalidBookingDetailsError("Please provide an ISO-8601 appointment date.")
+        try:
+            return date.fromisoformat(value)
+        except ValueError as error:
+            raise InvalidBookingDetailsError(
+                "Please provide the appointment date in YYYY-MM-DD format."
+            ) from error
 
     @staticmethod
     def _parse_datetime(value: str | datetime) -> datetime:

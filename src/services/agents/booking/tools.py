@@ -11,8 +11,14 @@ def is_slot_available(datetime: str) -> bool:
     return db_manager.is_slot_available(datetime)
 
 def check_available_slots(day):
-    """Return the clinic's persisted free hourly slots for ``day``."""
-    return db_manager.get_available_slots(day)
+    """Return persisted free slots for one explicit ISO-8601 date."""
+    try:
+        return db_manager.get_available_slots(day)
+    except InvalidBookingDetailsError as error:
+        return {
+            "error": str(error),
+            "required_format": "YYYY-MM-DD",
+        }
 
 
 def book_appointment(patient_name, phone_number, visit_type, preferred_date_time):

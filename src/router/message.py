@@ -1,11 +1,14 @@
 from datetime import datetime
 import json
+from collections import Counter
 
 from fastapi import APIRouter, HTTPException
 from services.agents import MultiAgent
 from services.database import db_manager
 from services.database.clinic_poc_db import (
     InvalidAppointmentTransitionError,
+    MessageOutbox,
+    OutboxMessageStatus,
     SlotUnavailableError,
 )
  
@@ -121,3 +124,48 @@ def mark_outbox_message_sent(message_id: int):
     if not message:
         raise HTTPException(status_code=404, detail="Queued outbox message not found.")
     return {"id": message.id, "status": message.status.value}
+
+
+@main.get("/dashboard/overview")
+def dashboard_overview():
+    """Return the clinic metrics needed by the staff dashboard."""
+    patients = db_manager.list_patients()
+    appointments = db_manager.list_appointments()
+    status_counts = Counter(appointment.status.value for appointment in appointments)
+    queued_messages = (
+        db_manager.session.query(MessageOutbox)
+        .filter(MessageOutbox.status == OutboxMessageStatus.queued)
+        .count()
+    )
+
+    recent_appointments = sorted(
+        appointments,
+        key=lambda appointment: appointment.preferred_date_time,
+        reverse=True,
+    )[:20]
+    return {
+        "metrics": {
+            "patients": len(patients),
+            "total_appointments": len(appointments),
+            "pending": status_counts["pending"],
+            "confirmed": status_counts["confirmed"],
+            "cancelled": status_counts["cancelled"],
+            "rescheduled": status_counts["rescheduled"],
+            "no_shows": status_counts["no_show"],
+            "risk_patients": sum(patient.risk_flag for patient in patients),
+            "queued_messages": queued_messages,
+        },
+        "appointment_statuses": dict(status_counts),
+        "appointments": [
+            {
+                "id": appointment.id,
+                "patient_name": appointment.patient_name,
+                "phone_number": appointment.phone_number,
+                "visit_type": appointment.visit_type,
+                "scheduled_for": appointment.preferred_date_time.isoformat(),
+                "status": appointment.status.value,
+            }
+            for appointment in recent_appointments
+        ],
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+    }
