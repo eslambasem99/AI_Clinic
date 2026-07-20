@@ -1,6 +1,9 @@
 """Professional Streamlit chat interface for the AI Clinic API."""
 
+import json
 import os
+import re
+from datetime import date, datetime, time
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -12,6 +15,32 @@ API_URL = os.getenv(
     "AI_CLINIC_API_URL", "http://127.0.0.1:8000/api/v1/send_message"
 )
 REQUEST_TIMEOUT_SECONDS = 60
+
+
+# The booking agent normally returns ``رقم الحجز (ID): 4``.  Keep the parser
+# deliberately narrow so ordinary references to an ID do not produce booking
+# controls in the conversation.
+APPOINTMENT_ID_PATTERNS = (
+    re.compile(
+        r"(?:رقم\s*(?:الحجز|الموعد)|(?:appointment|booking)[\s_-]*(?:id|number)|appointment_id)"
+        r"\s*(?:\(\s*id\s*\))?\s*[:=#]?\s*#?\s*(\d+)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"[\"']appointment_id[\"']\s*[:=]\s*[\"']?(\d+)", re.IGNORECASE
+    ),
+)
+
+APPOINTMENT_STATUS_LABELS = {
+    "pending": "في انتظار التأكيد",
+    "confirmed": "تم التأكيد",
+    "rescheduled": "تم تغيير الموعد — في انتظار التأكيد",
+    "cancelled": "تم الإلغاء",
+    "completed": "مكتمل",
+    "no_show": "لم يتم الحضور",
+}
+
+ACTIONABLE_APPOINTMENT_STATUSES = {"pending", "confirmed", "rescheduled"}
 
 
 def render_dashboard_view() -> None:
@@ -30,16 +59,21 @@ def render_dashboard_view() -> None:
 def start_new_chat() -> None:
     """Start a conversation without a Gemini interaction history."""
     st.session_state.interaction_id = None
+    st.session_state.interaction_ids = {}
     st.session_state.messages = []
 
 
 def initialize_session() -> None:
     if "interaction_id" not in st.session_state:
         st.session_state.interaction_id = None
+    if "interaction_ids" not in st.session_state:
+        st.session_state.interaction_ids = {}
     if "messages" not in st.session_state:
         st.session_state.messages = []
     if "current_view" not in st.session_state:
         st.session_state.current_view = "chat"
+    if "appointment_actions" not in st.session_state:
+        st.session_state.appointment_actions = {}
 
 
 def inject_styles() -> None:
@@ -107,6 +141,8 @@ def inject_styles() -> None:
                 border-radius: 18px;
                 background: rgba(255, 255, 255, 0.82);
                 box-shadow: 0 14px 36px rgba(23, 69, 101, 0.08);
+                direction: rtl;
+                text-align: right;
             }
 
             .clinic-eyebrow {
@@ -160,6 +196,8 @@ def inject_styles() -> None:
                 background: rgba(255, 255, 255, 0.7);
                 border: 1px solid var(--clinic-border);
                 border-radius: 16px;
+                direction: rtl;
+                text-align: right;
             }
 
             .clinic-welcome h2 {
@@ -179,6 +217,8 @@ def inject_styles() -> None:
                 border: 1px solid var(--clinic-border);
                 border-radius: 14px;
                 background: rgba(255, 255, 255, 0.8);
+                direction: rtl;
+                text-align: right;
             }
 
             .clinic-feature-icon {
@@ -211,6 +251,29 @@ def inject_styles() -> None:
                 border-radius: 14px;
                 background: rgba(255, 255, 255, 0.92);
                 box-shadow: 0 5px 18px rgba(24, 61, 92, 0.05);
+                direction: rtl;
+                text-align: right;
+                line-height: 1.8;
+            }
+
+            [data-testid="stChatMessageContent"] p,
+            [data-testid="stChatMessageContent"] li,
+            [data-testid="stChatMessageContent"] h1,
+            [data-testid="stChatMessageContent"] h2,
+            [data-testid="stChatMessageContent"] h3 {
+                direction: rtl;
+                text-align: right;
+            }
+
+            [data-testid="stChatMessageContent"] ul,
+            [data-testid="stChatMessageContent"] ol {
+                padding-right: 1.35rem;
+                padding-left: 0;
+            }
+
+            [data-testid="stChatMessageContent"] code {
+                direction: ltr;
+                unicode-bidi: embed;
             }
 
             [data-testid="stChatMessage"][data-testid="stChatMessage"]:has(
@@ -233,10 +296,49 @@ def inject_styles() -> None:
 
             [data-testid="stChatInput"] textarea {
                 color: var(--clinic-text);
+                direction: rtl;
+                text-align: right;
+            }
+
+            .appointment-action-panel {
+                margin-top: 0.9rem;
+                padding: 0.95rem 1rem;
+                direction: rtl;
+                text-align: right;
+                background: linear-gradient(135deg, #effbf9 0%, #f7fcff 100%);
+                border: 1px solid #c9e9e5;
+                border-radius: 12px;
+            }
+
+            .appointment-action-title {
+                color: var(--clinic-navy);
+                font-size: 0.92rem;
+                font-weight: 800;
+            }
+
+            .appointment-action-status {
+                display: block;
+                margin-top: 0.2rem;
+                color: #4f687d;
+                font-size: 0.8rem;
+            }
+
+            [data-testid="stChatMessageContent"] .stButton > button {
+                min-height: 2.35rem;
+                border-radius: 9px;
+                font-weight: 700;
+            }
+
+            [data-testid="stChatMessageContent"] [data-testid="stDateInput"],
+            [data-testid="stChatMessageContent"] [data-testid="stSelectbox"] {
+                direction: rtl;
+                text-align: right;
             }
 
             .sidebar-brand {
                 padding: 0.7rem 0 1.25rem;
+                direction: rtl;
+                text-align: right;
             }
 
             .sidebar-brand-mark {
@@ -271,6 +373,8 @@ def inject_styles() -> None:
                 border: 1px solid rgba(255, 255, 255, 0.12);
                 border-radius: 11px;
                 background: rgba(255, 255, 255, 0.06);
+                direction: rtl;
+                text-align: right;
             }
 
             .sidebar-session-label {
@@ -294,6 +398,8 @@ def inject_styles() -> None:
                 color: #a9c6d9 !important;
                 font-size: 0.75rem;
                 line-height: 1.5;
+                direction: rtl;
+                text-align: right;
             }
 
             @media (max-width: 640px) {
@@ -316,7 +422,11 @@ def inject_styles() -> None:
 def get_clinic_response(message: str) -> str:
     """Send a message and, when available, its Gemini interaction ID."""
     params = {"message": message}
-    if st.session_state.interaction_id:
+    if st.session_state.interaction_ids:
+        params["interaction_ids"] = json.dumps(st.session_state.interaction_ids)
+    elif st.session_state.interaction_id:
+        # Backward compatibility with an API response from before named
+        # interaction IDs were introduced.
         params["interaction_id"] = st.session_state.interaction_id
 
     response = requests.post(
@@ -327,6 +437,10 @@ def get_clinic_response(message: str) -> str:
     response.raise_for_status()
 
     payload = response.json()
+    returned_interaction_ids = payload.get("interaction_ids")
+    if isinstance(returned_interaction_ids, dict):
+        st.session_state.interaction_ids = returned_interaction_ids
+
     returned_interaction_id = payload.get("interaction_id")
     if returned_interaction_id:
         st.session_state.interaction_id = returned_interaction_id
@@ -334,12 +448,236 @@ def get_clinic_response(message: str) -> str:
     return payload.get("response", "I couldn't generate a response just now.")
 
 
+def extract_appointment_id(response: str) -> int | None:
+    """Return a booking ID only when the assistant explicitly labels one."""
+    if not isinstance(response, str):
+        return None
+
+    for pattern in APPOINTMENT_ID_PATTERNS:
+        match = pattern.search(response)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def get_appointments_api_url() -> str:
+    """Derive the appointment API base from the existing chat API setting."""
+    configured_url = os.getenv("AI_CLINIC_APPOINTMENTS_API_URL")
+    if configured_url:
+        return configured_url.rstrip("/")
+    return API_URL.rsplit("/", 1)[0]
+
+
+def _api_error_message(response: requests.Response) -> str:
+    """Extract FastAPI's useful error detail without exposing raw HTML errors."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return "تعذر تنفيذ الطلب الآن. يرجى المحاولة مرة أخرى."
+
+    detail = payload.get("detail") if isinstance(payload, dict) else None
+    if isinstance(detail, str) and detail:
+        return detail
+    return "تعذر تنفيذ الطلب الآن. يرجى المحاولة مرة أخرى."
+
+
+def call_appointment_api(
+    appointment_id: int, action: str, *, preferred_date_time: str | None = None
+) -> tuple[dict | None, str | None]:
+    """Call one of the existing appointment actions and return a friendly result."""
+    params = (
+        {"preferred_date_time": preferred_date_time}
+        if preferred_date_time is not None
+        else None
+    )
+    endpoint = f"{get_appointments_api_url()}/appointments/{appointment_id}/{action}"
+
+    try:
+        response = requests.post(endpoint, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
+    except requests.RequestException:
+        return None, "تعذر الاتصال بخدمة المواعيد. يرجى المحاولة بعد قليل."
+
+    if not response.ok:
+        return None, _api_error_message(response)
+
+    try:
+        payload = response.json()
+    except ValueError:
+        return None, "وصل رد غير صالح من خدمة المواعيد. يرجى المحاولة مرة أخرى."
+
+    if not isinstance(payload, dict):
+        return None, "وصل رد غير صالح من خدمة المواعيد. يرجى المحاولة مرة أخرى."
+    return payload, None
+
+
+def get_appointment_action_state(appointment_id: int) -> dict:
+    """Get the UI-only state for an appointment's inline controls."""
+    return st.session_state.appointment_actions.setdefault(
+        appointment_id,
+        {
+            "status": "pending",
+            "feedback": None,
+            "feedback_type": "success",
+            "show_reschedule": False,
+        },
+    )
+
+
+def format_appointment_datetime(value: str) -> str:
+    """Format an ISO timestamp for a clear Arabic appointment confirmation."""
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, TypeError, ValueError):
+        return str(value)
+
+    hour = parsed.hour % 12 or 12
+    period = "ص" if parsed.hour < 12 else "م"
+    return f"{parsed:%d/%m/%Y}، {hour}:{parsed:%M} {period}"
+
+
+def _save_appointment_action_result(
+    state: dict,
+    payload: dict | None,
+    error: str | None,
+    *,
+    success_message: str,
+) -> None:
+    """Persist an API result so it remains visible after Streamlit reruns."""
+    if error:
+        state["feedback"] = error
+        state["feedback_type"] = "error"
+        return
+
+    state["status"] = payload.get("status", state["status"])
+    state["feedback"] = success_message
+    state["feedback_type"] = "success"
+    state["show_reschedule"] = False
+
+
+def render_appointment_controls(appointment_id: int, message_index: int) -> None:
+    """Render confirmation, cancellation, and rescheduling controls for a booking."""
+    state = get_appointment_action_state(appointment_id)
+    status = state.get("status", "pending")
+    status_label = APPOINTMENT_STATUS_LABELS.get(status, "قيد المتابعة")
+
+    st.markdown(
+        f"""
+        <div class="appointment-action-panel">
+            <div class="appointment-action-title">الموعد رقم #{appointment_id}</div>
+            <span class="appointment-action-status">حالة الموعد: {status_label}</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if state.get("feedback"):
+        feedback_renderer = st.error if state["feedback_type"] == "error" else st.success
+        feedback_renderer(state["feedback"])
+
+    if status not in ACTIONABLE_APPOINTMENT_STATUSES:
+        return
+
+    if status == "confirmed":
+        cancel_column, reschedule_column = st.columns(2)
+        confirm_column = None
+    else:
+        confirm_column, reschedule_column, cancel_column = st.columns(3)
+
+    if confirm_column is not None and confirm_column.button(
+        "تأكيد الموعد", key=f"confirm-appointment-{appointment_id}-{message_index}"
+    ):
+        with st.spinner("جارٍ تأكيد الموعد…"):
+            payload, error = call_appointment_api(appointment_id, "confirm")
+        _save_appointment_action_result(
+            state,
+            payload,
+            error,
+            success_message="تم تأكيد الموعد بنجاح.",
+        )
+        st.rerun()
+
+    if reschedule_column.button(
+        "تغيير الموعد", key=f"reschedule-appointment-{appointment_id}-{message_index}"
+    ):
+        state["show_reschedule"] = not state.get("show_reschedule", False)
+        st.rerun()
+
+    if cancel_column.button(
+        "إلغاء الموعد", key=f"cancel-appointment-{appointment_id}-{message_index}"
+    ):
+        with st.spinner("جارٍ إلغاء الموعد…"):
+            payload, error = call_appointment_api(appointment_id, "cancel")
+        _save_appointment_action_result(
+            state,
+            payload,
+            error,
+            success_message="تم إلغاء الموعد وإتاحة الوقت للحجز مرة أخرى.",
+        )
+        st.rerun()
+
+    if not state.get("show_reschedule"):
+        return
+
+    with st.form(key=f"reschedule-form-{appointment_id}-{message_index}"):
+        st.caption("اختر وقتًا جديدًا، وسيتم التحقق من توفره قبل تثبيت التغيير.")
+        date_column, time_column = st.columns(2)
+        with date_column:
+            selected_date = st.date_input(
+                "التاريخ الجديد",
+                value=date.today(),
+                min_value=date.today(),
+                key=f"reschedule-date-{appointment_id}-{message_index}",
+            )
+        with time_column:
+            selected_hour = st.selectbox(
+                "الوقت الجديد",
+                options=list(range(9, 17)),
+                format_func=lambda hour: f"{hour:02d}:00",
+                key=f"reschedule-hour-{appointment_id}-{message_index}",
+            )
+
+        save_column, dismiss_column = st.columns(2)
+        with save_column:
+            submit_reschedule = st.form_submit_button(
+                "حفظ الموعد الجديد", use_container_width=True
+            )
+        with dismiss_column:
+            dismiss_form = st.form_submit_button("إغلاق", use_container_width=True)
+
+    if dismiss_form:
+        state["show_reschedule"] = False
+        st.rerun()
+
+    if submit_reschedule:
+        preferred_date_time = datetime.combine(
+            selected_date, time(hour=selected_hour)
+        ).isoformat(timespec="minutes")
+        with st.spinner("جارٍ التحقق من الموعد الجديد…"):
+            payload, error = call_appointment_api(
+                appointment_id,
+                "reschedule",
+                preferred_date_time=preferred_date_time,
+            )
+        selected_time_label = format_appointment_datetime(
+            payload.get("preferred_date_time", preferred_date_time)
+        ) if payload else ""
+        _save_appointment_action_result(
+            state,
+            payload,
+            error,
+            success_message=(
+                f"تم تغيير الموعد إلى {selected_time_label}. يرجى تأكيد الحضور."
+            ),
+        )
+        st.rerun()
+
+
 def get_session_label() -> str:
     """Display a compact session reference without exposing the full identifier."""
     interaction_id = st.session_state.interaction_id
     if not interaction_id:
-        return "New conversation"
-    return f"Active · {interaction_id[:8]}…{interaction_id[-4:]}"
+        return "محادثة جديدة"
+    return f"محادثة نشطة · {interaction_id[:8]}…{interaction_id[-4:]}"
 
 
 def render_sidebar() -> None:
@@ -348,8 +686,8 @@ def render_sidebar() -> None:
             """
             <div class="sidebar-brand">
                 <div class="sidebar-brand-mark">✚</div>
-                <h2>AI Clinic</h2>
-                <p>Dr. Mohamed Elsenity Clinic</p>
+                <h2>مساعد العيادة</h2>
+                <p>عيادة د. محمد السنيطي</p>
             </div>
             """,
             unsafe_allow_html=True,
@@ -357,23 +695,23 @@ def render_sidebar() -> None:
         st.markdown(
             f"""
             <div class="sidebar-session">
-                <div class="sidebar-session-label">CHAT SESSION</div>
+                <div class="sidebar-session-label">المحادثة الحالية</div>
                 <div class="sidebar-session-value">{get_session_label()}</div>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        if st.button("Open dashboard", use_container_width=True):
+        if st.button("فتح لوحة المتابعة", use_container_width=True):
             st.session_state.current_view = "dashboard"
             st.rerun()
-        st.button("Start new chat", on_click=start_new_chat, use_container_width=True)
+        st.button("بدء محادثة جديدة", on_click=start_new_chat, use_container_width=True)
 
         st.markdown(
             """
             <div class="sidebar-help">
-                For emergencies, contact your local emergency service directly.
-                This assistant does not replace medical advice from a doctor.
+                في الحالات الطارئة، تواصل مع خدمة الطوارئ مباشرةً.
+                هذا المساعد لا يغني عن استشارة الطبيب.
             </div>
             """,
             unsafe_allow_html=True,
@@ -384,8 +722,8 @@ def render_welcome() -> None:
     st.markdown(
         """
         <div class="clinic-welcome">
-            <h2>How can we help today?</h2>
-            <p>Ask about the clinic, available appointments, or preparation for your visit.</p>
+            <h2>كيف يمكننا مساعدتك اليوم؟</h2>
+            <p>اسأل عن العيادة أو المواعيد المتاحة أو التحضير لزيارتك.</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -396,8 +734,8 @@ def render_welcome() -> None:
             """
             <div class="clinic-feature">
                 <div class="clinic-feature-icon">◷</div>
-                <strong>Clinic information</strong>
-                <span>Working hours, location, services, and policies.</span>
+                <strong>معلومات العيادة</strong>
+                <span>مواعيد العمل والموقع والخدمات وسياسات العيادة.</span>
             </div>
             """,
             unsafe_allow_html=True,
@@ -407,8 +745,8 @@ def render_welcome() -> None:
             """
             <div class="clinic-feature">
                 <div class="clinic-feature-icon">▣</div>
-                <strong>Book a visit</strong>
-                <span>Check availability and arrange your appointment.</span>
+                <strong>حجز موعد</strong>
+                <span>تحقق من التوفر وحدد الموعد المناسب لك.</span>
             </div>
             """,
             unsafe_allow_html=True,
@@ -418,8 +756,8 @@ def render_welcome() -> None:
             """
             <div class="clinic-feature">
                 <div class="clinic-feature-icon">✦</div>
-                <strong>Helpful guidance</strong>
-                <span>Get clear answers before you arrive at the clinic.</span>
+                <strong>إرشادات مفيدة</strong>
+                <span>احصل على إجابات واضحة قبل زيارة العيادة.</span>
             </div>
             """,
             unsafe_allow_html=True,
@@ -432,11 +770,11 @@ def render_chat() -> None:
         """
         <div class="clinic-hero">
             <div>
-                <div class="clinic-eyebrow">DR. MOHAMED ELSENITY CLINIC</div>
-                <h1>Your clinic assistant</h1>
-                <p>Private, simple support for your clinic questions and appointments.</p>
+                <div class="clinic-eyebrow">عيادة د. محمد السنيطي</div>
+                <h1>مساعدك الذكي للعيادة</h1>
+                <p>مساعدة بسيطة وخاصة للاستفسارات وحجز المواعيد.</p>
             </div>
-            <div class="clinic-online">Assistant online</div>
+            <div class="clinic-online">المساعد متاح الآن</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -445,28 +783,50 @@ def render_chat() -> None:
     if not st.session_state.messages:
         render_welcome()
 
-    for chat_message in st.session_state.messages:
+    rendered_appointment_controls: set[int] = set()
+    for message_index, chat_message in enumerate(st.session_state.messages):
         avatar = "👤" if chat_message["role"] == "user" else "🤖"
         with st.chat_message(chat_message["role"], avatar=avatar):
             st.markdown(chat_message["content"])
 
-    if prompt := st.chat_input("Write your message here…"):
+            appointment_id = chat_message.get("appointment_id")
+            if appointment_id is None:
+                appointment_id = extract_appointment_id(chat_message["content"])
+            if (
+                chat_message["role"] == "assistant"
+                and appointment_id is not None
+                and appointment_id not in rendered_appointment_controls
+            ):
+                render_appointment_controls(appointment_id, message_index)
+                rendered_appointment_controls.add(appointment_id)
+
+    if prompt := st.chat_input("اكتب رسالتك هنا…"):
         st.session_state.messages.append({"role": "user", "content": prompt})
         with st.chat_message("user", avatar="👤"):
             st.markdown(prompt)
 
         with st.chat_message("assistant", avatar="🤖"):
-            with st.spinner("Preparing your answer…"):
+            with st.spinner("جارٍ تجهيز الرد…"):
                 try:
                     assistant_response = get_clinic_response(prompt)
                 except requests.RequestException:
                     assistant_response = (
-                        "I can't reach the clinic service right now. Please try again shortly."
+                        "تعذر الاتصال بخدمة العيادة الآن. يرجى المحاولة بعد قليل."
                     )
             st.markdown(assistant_response)
 
+            appointment_id = extract_appointment_id(assistant_response)
+            if appointment_id is not None:
+                render_appointment_controls(
+                    appointment_id, len(st.session_state.messages)
+                )
+
         st.session_state.messages.append(
-            {"role": "assistant", "content": assistant_response}
+            {
+                "role": "assistant",
+                "content": assistant_response,
+                "appointment_id": appointment_id,
+            }
         )
 
 

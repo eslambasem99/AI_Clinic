@@ -25,6 +25,8 @@ class LLMClient:
             "model": self.model,
             "input": input,
             "system_instruction": system_instruction,
+            # An interaction ID can only be resumed later when it is stored.
+            "store": True,
         }
         if tools:
             kwargs["tools"] = tools
@@ -33,7 +35,24 @@ class LLMClient:
         if response_format:
             kwargs["response_format"] = response_format
 
-        return self.client.interactions.create(**kwargs)
+        try:
+            return self.client.interactions.create(**kwargs)
+        except Exception as error:
+            # A browser can retain an expired Gemini interaction ID. Starting a
+            # fresh turn is safer than returning a 500; the caller replaces only
+            # the affected agent's ID with the new interaction ID.
+            if previous_interaction_id and self._is_not_found_error(error):
+                retry_kwargs = dict(kwargs)
+                retry_kwargs.pop("previous_interaction_id", None)
+                return self.client.interactions.create(**retry_kwargs)
+            raise
+
+    @staticmethod
+    def _is_not_found_error(error: Exception) -> bool:
+        status_code = getattr(error, "status_code", None)
+        if status_code is None:
+            status_code = getattr(error, "code", None)
+        return status_code == 404 or "Error code: 404" in str(error)
 
     def send_function_result(
         self,
@@ -49,6 +68,7 @@ class LLMClient:
         return self.client.interactions.create(
             model=self.model,
             system_instruction=system_instruction,
+            store=True,
             input=[
                 {
                     "type": "function_result",

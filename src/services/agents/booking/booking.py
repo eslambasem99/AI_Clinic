@@ -1,4 +1,11 @@
-from .tools import book_appointment, check_available_slots, is_slot_available
+from .tools import (
+    book_appointment,
+    cancel_appointment,
+    check_available_slots,
+    confirm_appointment,
+    is_slot_available,
+    reschedule_appointment,
+)
 from .prompts import BOOKING_SYSTEM_PROMPT
 
 
@@ -73,11 +80,66 @@ book_appointment_declaration = {
     },
 }
 
+confirm_appointment_declaration = {
+    "type": "function",
+    "name": "confirm_appointment",
+    "description": "Confirms an appointment using its booking ID.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "appointment_id": {
+                "type": "integer",
+                "description": "The appointment ID returned when the booking was created.",
+            },
+        },
+        "required": ["appointment_id"],
+    },
+}
+
+cancel_appointment_declaration = {
+    "type": "function",
+    "name": "cancel_appointment",
+    "description": "Cancels an appointment and releases its time slot.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "appointment_id": {
+                "type": "integer",
+                "description": "The appointment ID returned when the booking was created.",
+            },
+        },
+        "required": ["appointment_id"],
+    },
+}
+
+reschedule_appointment_declaration = {
+    "type": "function",
+    "name": "reschedule_appointment",
+    "description": "Moves an appointment to one new available date and time.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "appointment_id": {
+                "type": "integer",
+                "description": "The appointment ID returned when the booking was created.",
+            },
+            "preferred_date_time": {
+                "type": "string",
+                "description": "The new ISO-8601 appointment date and time.",
+            },
+        },
+        "required": ["appointment_id", "preferred_date_time"],
+    },
+}
+
 
 BOOKING_TOOLS = [
     is_slot_available_declaration,
     check_available_slots_declaration,
     book_appointment_declaration,
+    confirm_appointment_declaration,
+    cancel_appointment_declaration,
+    reschedule_appointment_declaration,
 ]
 
 
@@ -112,6 +174,12 @@ class BookingAgent:
             result = check_available_slots(**fc_step.arguments)
         elif fc_step.name == "book_appointment":
             result = book_appointment(**fc_step.arguments)
+        elif fc_step.name == "confirm_appointment":
+            result = confirm_appointment(**fc_step.arguments)
+        elif fc_step.name == "cancel_appointment":
+            result = cancel_appointment(**fc_step.arguments)
+        elif fc_step.name == "reschedule_appointment":
+            result = reschedule_appointment(**fc_step.arguments)
         else:
             raise ValueError(f"Unknown function call: {fc_step.name}")
 

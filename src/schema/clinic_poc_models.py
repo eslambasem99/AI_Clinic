@@ -63,6 +63,18 @@ class PatientResponse(str, enum.Enum):
     reschedule = "reschedule"
 
 
+class OutboxMessageType(str, enum.Enum):
+    confirmation = "confirmation"
+    reminder_24h = "reminder_24h"
+    reminder_4h = "reminder_4h"
+
+
+class OutboxMessageStatus(str, enum.Enum):
+    queued = "queued"
+    sent = "sent"
+    cancelled = "cancelled"
+
+
 class Patient(Base):
     __tablename__ = "patients"
 
@@ -118,6 +130,9 @@ class Appointment(Base):
     reminders = relationship(
         "Reminder", back_populates="appointment", cascade="all, delete-orphan"
     )
+    outbox_messages = relationship(
+        "MessageOutbox", back_populates="appointment", cascade="all, delete-orphan"
+    )
 
     # Preserves compatibility with the existing dashboard and scheduling methods.
     @property
@@ -141,3 +156,27 @@ class Reminder(Base):
     patient_response = Column(Enum(PatientResponse), nullable=True)
 
     appointment = relationship("Appointment", back_populates="reminders")
+
+
+class MessageOutbox(Base):
+    """A queued clinic message, ready for a later WhatsApp/SMS integration."""
+
+    __tablename__ = "message_outbox"
+
+    id = Column(Integer, primary_key=True)
+    appointment_id = Column(
+        Integer, ForeignKey("appointments.id"), nullable=False, index=True
+    )
+    message_type = Column(Enum(OutboxMessageType), nullable=False)
+    body = Column(Text, nullable=False)
+    scheduled_for = Column(DateTime, nullable=False, index=True)
+    status = Column(
+        Enum(OutboxMessageStatus),
+        nullable=False,
+        default=OutboxMessageStatus.queued,
+        index=True,
+    )
+    sent_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    appointment = relationship("Appointment", back_populates="outbox_messages")
